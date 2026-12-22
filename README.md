@@ -19,10 +19,14 @@ npm run build     # Output static GitHub Pages bundle to ./dist
 - **4 Interactive Presets:** *Complex Grid Layout*, *Z-Index Stacking Trap*, *Flexbox Overflow Bug* (`min-w-0`), and *Dense Tailwind Utility Soup*.
 - **True CSS 3D Isometric Layer Stack:** Drag to orbit, scroll to zoom, scrub the **Layer Explosion Spacing** slider, and filter by stacking contexts.
 - **Tailwind Conflict Optimizer:** Flags overridden shorthand/axis padding, display collisions, and duplicates with **1-Click Fix All**.
+- **Specificity Duel:** Scores selectors per Selectors Level 4, including `:where()` (zero), `:is()`/`:not()`/`:has()` (most specific argument) and `:nth-child(An+B of S)`.
 
 ## Verify
 
+See [CHANGELOG.md](CHANGELOG.md) for release notes.
+
 ```bash
 npm test
+npm run typecheck
 npm run build
 ```

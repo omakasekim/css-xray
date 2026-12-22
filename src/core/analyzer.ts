@@ -138,19 +138,130 @@ export function cleanTailwindMarkup(markup: string): {
   return { cleanedMarkup, totalRemoved, allConflicts };
 }
 
+type Spec = [number, number, number];
+
+const LEGACY_PSEUDO_ELEMENTS = new Set(['before', 'after', 'first-line', 'first-letter']);
+const MAX_OF_ARGUMENTS = new Set(['is', 'not', 'has', 'matches', '-webkit-any', '-moz-any']);
+const NTH_OF_SELECTOR = new Set(['nth-child', 'nth-last-child']);
+
+const isIdentChar = (ch: string) => /[\w-]/.test(ch) || ch.charCodeAt(0) > 0x7f;
+
+/** Splits on top-level commas, ignoring commas inside brackets, parentheses and strings. */
+function splitSelectorList(list: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quote = '';
+  let current = '';
+  for (let i = 0; i < list.length; i++) {
+    const ch = list[i];
+    if (quote) {
+      if (ch === '\\') { current += ch + (list[++i] ?? ''); continue; }
+      if (ch === quote) quote = '';
+    } else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '\\') { current += ch + (list[++i] ?? ''); continue; }
+    else if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) { parts.push(current); current = ''; continue; }
+    current += ch;
+  }
+  parts.push(current);
+  return parts.map((p) => p.trim()).filter(Boolean);
+}
+
+const compareSpec = (x: Spec, y: Spec) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+/** Nesting deeper than this is not real CSS; stopping keeps typed input from exhausting the stack. */
+const MAX_NESTING = 32;
+
+const maxSpec = (list: string, depth = 0): Spec =>
+  depth > MAX_NESTING
+    ? [0, 0, 0]
+    : splitSelectorList(list).map((sel) => complexSpec(sel, depth)).reduce<Spec>((best, s) => (compareSpec(s, best) > 0 ? s : best), [0, 0, 0]);
+
+/** Specificity of one complex selector, per Selectors Level 4 section 17. */
+function complexSpec(selector: string, depth: number): Spec {
+  const spec: Spec = [0, 0, 0];
+  let i = 0;
+  const n = selector.length;
+  const readIdent = () => {
+    let out = '';
+    while (i < n) {
+      const ch = selector[i];
+      if (ch === '\\') { out += selector[i + 1] ?? ''; i += 2; continue; }
+      if (!isIdentChar(ch)) break;
+      out += ch;
+      i++;
+    }
+    return out;
+  };
+  /** Reads a balanced (...) group starting at the opening parenthesis and returns its contents. */
+  const readGroup = () => {
+    let depth = 0;
+    let quote = '';
+    const from = i + 1;
+    for (; i < n; i++) {
+      const ch = selector[i];
+      if (quote) {
+        if (ch === '\\') i++;
+        else if (ch === quote) quote = '';
+      } else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === '\\') i++;
+      else if (ch === '(') depth++;
+      else if (ch === ')' && --depth === 0) { i++; return selector.slice(from, i - 1); }
+    }
+    return selector.slice(from);
+  };
+  const add = (s: Spec) => { spec[0] += s[0]; spec[1] += s[1]; spec[2] += s[2]; };
+
+  while (i < n) {
+    const ch = selector[i];
+    if (ch === '#') { i++; readIdent(); spec[0]++; }
+    else if (ch === '.') { i++; readIdent(); spec[1]++; }
+    else if (ch === '[') {
+      let quote = '';
+      for (i++; i < n; i++) {
+        const c = selector[i];
+        if (quote) { if (c === '\\') i++; else if (c === quote) quote = ''; }
+        else if (c === '"' || c === "'") quote = c;
+        else if (c === ']') { i++; break; }
+      }
+      spec[1]++;
+    } else if (ch === ':') {
+      i++;
+      if (selector[i] === ':') {
+        i++;
+        readIdent();
+        if (selector[i] === '(') readGroup();
+        spec[2]++;
+        continue;
+      }
+      const name = readIdent().toLowerCase();
+      const args = selector[i] === '(' ? readGroup() : undefined;
+      if (args === undefined && LEGACY_PSEUDO_ELEMENTS.has(name)) spec[2]++;
+      else if (name === 'where') { /* contributes nothing */ }
+      else if (args !== undefined && MAX_OF_ARGUMENTS.has(name)) add(maxSpec(args, depth + 1));
+      else if (args !== undefined && NTH_OF_SELECTOR.has(name)) {
+        spec[1]++;
+        const of = args.match(/\sof\s([\s\S]*)$/i);
+        if (of) add(maxSpec(of[1], depth + 1));
+      } else spec[1]++;
+    } else if (ch === '*') i++;
+    else if (ch === '\\' || isIdentChar(ch)) {
+      readIdent();
+      if (selector[i] === '|') { i++; if (selector[i] === '*') i++; else readIdent(); }
+      spec[2]++;
+    } else i++;
+  }
+  return spec;
+}
+
+/**
+ * Specificity per Selectors Level 4: `:where()` adds nothing, `:is()`, `:not()` and `:has()` take
+ * their most specific argument, `:nth-child(An+B of S)` adds one pseudo-class plus S, and
+ * `:before`, `:after`, `:first-line` and `:first-letter` count as pseudo-elements. For a selector
+ * list the most specific member is returned.
+ */
 export function computeCssSpecificity(selector: string): SpecificityTuple {
-  const clean = selector
-    .replace(/::[\w-]+/g, ' pe ')
-    .replace(/\[[^\]]+\]/g, ' .attr ');
-  const ids = (clean.match(/#[A-Za-z_-][\w-]*/g) ?? []).length;
-  const classes =
-    (clean.match(/\.[A-Za-z_-][\w-]*/g) ?? []).length +
-    (clean.match(/:(?!not\()[A-Za-z_-][\w-]*/g) ?? []).length;
-  const stripped = clean
-    .replace(/#[A-Za-z_-][\w-]*/g, ' ')
-    .replace(/\.[A-Za-z_-][\w-]*/g, ' ')
-    .replace(/:[A-Za-z_-][\w-]*(?:\([^)]*\))?/g, ' ');
-  const elements = (stripped.match(/\b[a-zA-Z][\w-]*\b/g) ?? []).length;
+  const [ids, classes, elements] = maxSpec(selector);
   return {
     ids,
     classes,
