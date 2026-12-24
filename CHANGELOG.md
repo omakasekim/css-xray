@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.3.0] - 2026-12-24
 
 ### Fixed
 - Tailwind cleanup removed classes that do not conflict: `rounded-lg rounded-t`, `overflow-x-auto overflow-y-hidden`, `gap-x-2 gap-y-4`, `bg-cover bg-center bg-slate-900` and others lost classes. It also rewrote `data-class`, comments, scripts and template code.

@@ -1,6 +1,6 @@
 {
   "name": "css-xray",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Interactive 3D isometric DOM/layout X-Ray, stacking context debugger, and Tailwind utility conflict optimizer.",
   "type": "module",
   "scripts": {
