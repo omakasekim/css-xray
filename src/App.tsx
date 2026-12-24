@@ -15,14 +15,16 @@ import {
   Wand2,
 } from 'lucide-react';
 import {
-  buildPreviewUtilityCss,
   cleanTailwindMarkup,
   compareSpecificityDuel,
-  computeCssSpecificity,
+  compilePreviewCss,
   extractDomSnapshot,
+  listRuleSpecificities,
+  MAX_LAYERS,
+  type RuleLike,
 } from './core/analyzer.ts';
 import { CSS_XRAY_PRESETS } from './core/presets.ts';
-import type { LayoutNodeSnapshot } from './core/types.ts';
+import type { LayoutNodeSnapshot, RuleSpecificity } from './core/types.ts';
 
 type CameraPreset = 'iso' | 'side' | 'top' | 'steep';
 type ColorMode = 'diagnostic' | 'depth';
@@ -35,6 +37,18 @@ const DEPTH_PALETTE = [
   'border-rose-400/80 bg-rose-500/15',
   'border-fuchsia-400/80 bg-fuchsia-500/15',
 ];
+
+const round2 = (v: number) => Math.round(Math.max(0, v) * 100) / 100;
+
+/** Asks the browser's own parser. */
+function isValidSelector(selector: string): boolean {
+  try {
+    document.createDocumentFragment().querySelector(selector);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function BoxModelDiagram({ node }: { node: LayoutNodeSnapshot }) {
   const { margin, border, padding } = node.boxModel;
@@ -57,8 +71,8 @@ function BoxModelDiagram({ node }: { node: LayoutNodeSnapshot }) {
                 <div className="my-1 flex items-center justify-between gap-1">
                   <span className="text-[9px] text-emerald-300">{padding[3]}</span>
                   <div className="flex-1 rounded border border-cyan-400/70 bg-cyan-500/20 px-2 py-1 text-[10px] font-bold text-cyan-100">
-                    {Math.max(0, node.rect.width - padding[1] - padding[3] - border[1] - border[3])}×
-                    {Math.max(0, node.rect.height - padding[0] - padding[2] - border[0] - border[2])}
+                    {round2(node.rect.width - padding[1] - padding[3] - border[1] - border[3])}×
+                    {round2(node.rect.height - padding[0] - padding[2] - border[0] - border[2])}
                   </div>
                   <span className="text-[9px] text-emerald-300">{padding[1]}</span>
                 </div>
@@ -90,10 +104,12 @@ export function App() {
   const [showGridOverlay, setShowGridOverlay] = useState(true);
   const [showStackingOnly, setShowStackingOnly] = useState(false);
   const [cleanupBanner, setCleanupBanner] = useState<string | null>(null);
-  const [copiedHtml, setCopiedHtml] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [parsedCssRules, setParsedCssRules] = useState<RuleSpecificity[]>([]);
   const [duelA, setDuelA] = useState('#app .nav > a:hover');
   const [duelB, setDuelB] = useState('.nav .link.active::before');
   const duelResult = useMemo(() => compareSpecificityDuel(duelA, duelB), [duelA, duelB]);
+  const invalid = [duelA, duelB].filter((sel) => !isValidSelector(sel));
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const orbitDragRef = useRef<{ sx: number; sy: number; rx: number; rz: number } | null>(null);
@@ -124,36 +140,41 @@ export function App() {
     setHtmlCode(p.html);
     setCssCode(p.css);
     setCleanupBanner(null);
+    setSelectedNodeId(null);
   };
 
   const tailwindAudit = useMemo(() => cleanTailwindMarkup(htmlCode), [htmlCode]);
 
-  const parsedCssRules = useMemo(() => {
-    const rules: Array<{ selector: string; specificity: ReturnType<typeof computeCssSpecificity> }> = [];
-    for (const m of cssCode.matchAll(/([^{}]+)\{[^}]*\}/g)) {
-      const sel = m[1].trim();
-      if (sel) rules.push({ selector: sel, specificity: computeCssSpecificity(sel) });
-    }
-    return rules;
-  }, [cssCode]);
+  const preview = useMemo(() => compilePreviewCss(htmlCode), [htmlCode]);
 
   const srcDoc = useMemo(() => {
-    const utilityCss = buildPreviewUtilityCss(htmlCode);
+    // "</style" in the user's CSS must not end the element; "\/" means the same in CSS.
+    const custom = cssCode.replace(/<\/(?=style)/gi, '<\\/');
     return `<!doctype html>
 <html>
-<head><style>${utilityCss}\n${cssCode}</style></head>
+<head><style>${preview.css}</style><style>${custom}</style></head>
 <body>${htmlCode}</body>
 </html>`;
-  }, [htmlCode, cssCode]);
+  }, [htmlCode, cssCode, preview]);
 
   const measureIframe = () => {
     const doc = iframeRef.current?.contentDocument;
     if (!doc) return;
     const snap = extractDomSnapshot(doc);
     setNodes(snap);
+    const custom = doc.styleSheets[1];
+    setParsedCssRules(custom ? listRuleSpecificities(custom.cssRules as unknown as ArrayLike<RuleLike>) : []);
     if (snap.length > 0 && (!selectedNodeId || !snap.some((n) => n.id === selectedNodeId))) {
-      setSelectedNodeId(snap[Math.min(1, snap.length - 1)].id);
+      setSelectedNodeId(snap[Math.min(2, snap.length - 1)].id); // html, body, first element
     }
+  };
+
+  // The measured places are relative to the visible part of the preview.
+  const watchPreview = () => {
+    measureIframe();
+    const win = iframeRef.current?.contentWindow;
+    win?.addEventListener('scroll', measureIframe, true);
+    win?.addEventListener('resize', measureIframe);
   };
 
   useEffect(() => {
@@ -171,6 +192,14 @@ export function App() {
     [nodes, showStackingOnly],
   );
 
+  /** One scale for all planes, so that sizes and places stay true to each other. */
+  const planes = useMemo(() => {
+    const left = Math.min(0, ...nodes.map((n) => n.rect.x)), top = Math.min(0, ...nodes.map((n) => n.rect.y));
+    const width = Math.max(1, ...nodes.map((n) => n.rect.x + n.rect.width)) - left;
+    const height = Math.max(1, ...nodes.map((n) => n.rect.y + n.rect.height)) - top;
+    return { left, top, scale: Math.min(1, 440 / width, 360 / height) };
+  }, [nodes]);
+
   const stackingTree = useMemo(
     () => nodes.filter((n) => n.stacking.createsContext || n.stacking.parentTrapWarning),
     [nodes],
@@ -179,18 +208,18 @@ export function App() {
   const applyOneClickCleanup = () => {
     if (tailwindAudit.totalRemoved === 0) return;
     setHtmlCode(tailwindAudit.cleanedMarkup);
-    setCleanupBanner(`Removed ${tailwindAudit.totalRemoved} conflicting/redundant Tailwind classes.`);
+    setCleanupBanner(`Removed ${tailwindAudit.totalRemoved} class${tailwindAudit.totalRemoved === 1 ? '' : 'es'}. The last class of each conflict was kept.`);
     setTimeout(() => setCleanupBanner(null), 2600);
   };
 
   const copyCleanMarkup = async () => {
     try {
       await navigator.clipboard.writeText(tailwindAudit.cleanedMarkup);
-      setCopiedHtml(true);
-      setTimeout(() => setCopiedHtml(false), 1500);
+      setCopyState('copied');
     } catch {
-      /* ignore */
+      setCopyState('failed');
     }
+    setTimeout(() => setCopyState('idle'), 1800);
   };
 
   const stackingCount = nodes.filter((n) => n.stacking.createsContext).length;
@@ -264,8 +293,8 @@ export function App() {
                 className="inline-flex items-center gap-1 rounded border border-slate-700 bg-[#0B0F17] px-2 py-0.5 text-[10px] text-slate-300 hover:border-cyan-500"
                 title="Copy cleaned HTML markup"
               >
-                {copiedHtml ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                <span>Copy</span>
+                {copyState === 'copied' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                <span>{copyState === 'failed' ? 'Copy failed' : copyState === 'copied' ? 'Copied' : 'Copy cleaned'}</span>
               </button>
             </div>
           </div>
@@ -300,12 +329,20 @@ export function App() {
               <Grid className="h-3 w-3" /> Track Overlays
             </button>
           </div>
+          {(preview.unsupported.length > 0 || nodes.length >= MAX_LAYERS) && (
+            <div className="border-b border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
+              {preview.unsupported.length > 0 && (
+                <div>Not in the preview (no CSS for them here): <code className="font-mono">{preview.unsupported.slice(0, 12).join(' ')}</code>{preview.unsupported.length > 12 ? ` and ${preview.unsupported.length - 12} more` : ''}</div>
+              )}
+              {nodes.length >= MAX_LAYERS && <div>Only the first {MAX_LAYERS} elements are shown.</div>}
+            </div>
+          )}
           <div className="relative flex-1 overflow-auto bg-[#0f172a]">
             <iframe
               ref={iframeRef}
               title="css-xray preview"
               srcDoc={srcDoc}
-              onLoad={measureIframe}
+              onLoad={watchPreview}
               sandbox="allow-same-origin"
               className="h-full w-full border-0"
             />
@@ -324,7 +361,7 @@ export function App() {
                         width: n.rect.width,
                         height: n.rect.height,
                         backgroundImage:
-                          isFlexOrGrid && n.gap !== '0px'
+                          isFlexOrGrid && n.gap !== '0px' && n.gap !== 'normal'
                             ? 'repeating-linear-gradient(45deg, rgba(168,85,247,0.08) 0px, rgba(168,85,247,0.08) 4px, transparent 4px, transparent 10px)'
                             : undefined,
                       }}
@@ -500,14 +537,14 @@ export function App() {
                       setSelectedNodeId(n.id);
                     }}
                     style={{
-                      left: Math.min(340, n.rect.x * 0.72),
-                      top: Math.min(280, n.rect.y * 0.72),
-                      width: Math.max(88, Math.min(380, n.rect.width * 0.72)),
-                      height: Math.max(34, Math.min(280, n.rect.height * 0.72)),
+                      left: (n.rect.x - planes.left) * planes.scale,
+                      top: (n.rect.y - planes.top) * planes.scale,
+                      width: Math.max(2, n.rect.width * planes.scale),
+                      height: Math.max(2, n.rect.height * planes.scale),
                       transform: `translateZ(${zOffset}px)`,
                       transformStyle: 'preserve-3d',
                     }}
-                    className={`absolute flex flex-col justify-between rounded-lg border p-1.5 text-left backdrop-blur-[1px] transition ${accent} ${
+                    className={`absolute flex flex-col justify-between overflow-hidden rounded border px-1 text-left backdrop-blur-[1px] transition ${accent} ${
                       isSel ? 'ring-2 ring-cyan-300 shadow-[0_0_28px_rgba(34,211,238,0.55)]' : ''
                     }`}
                   >
@@ -579,7 +616,7 @@ export function App() {
 
               {selectedNode.overflowBug && (
                 <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-xs text-rose-200">
-                  <strong>Overflow detected:</strong> scrollWidth exceeds clientWidth. Add <code className="font-mono">min-w-0</code> or <code className="font-mono">overflow-hidden</code>.
+                  <strong>Overflow:</strong> {selectedNode.overflowAdvice}
                 </div>
               )}
             </div>
@@ -634,14 +671,16 @@ export function App() {
               )}
             </div>
 
+            <p className="text-[11px] text-slate-400">The order in the class attribute does not decide in Tailwind, the stylesheet does. Fix All keeps the last class of each conflict, as tailwind-merge does.</p>
+
             {tailwindAudit.allConflicts.length === 0 ? (
-              <p className="text-xs text-emerald-400">Zero redundant or conflicting utility classes detected.</p>
+              <p className="text-xs text-emerald-400">No conflicts found among the classes known here.</p>
             ) : (
               <div className="space-y-1.5">
                 {tailwindAudit.allConflicts.map((c, idx) => (
                   <div key={idx} className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-2.5 py-1.5 text-[11px]">
                     <div className="font-mono text-amber-300">
-                      <del>{c.className}</del> → <strong>{c.overriddenBy}</strong>
+                      <del>{c.className}</del> → <strong>{c.overriddenBy}</strong>{c.appliedNow === c.className && <span className="text-rose-300"> (changes the look)</span>}
                     </div>
                     <div className="text-slate-400">{c.reason}</div>
                   </div>
@@ -657,11 +696,11 @@ export function App() {
               <span className="font-mono text-[9px] font-normal text-slate-400">(ID, Class, Tag)</span>
             </div>
             {parsedCssRules.length === 0 ? (
-              <p className="text-xs text-slate-500">Add CSS rules to compute selector specificity.</p>
+              <p className="text-xs text-slate-500">No valid rules in the custom CSS.</p>
             ) : (
               <div className="space-y-1.5">
                 {parsedCssRules.map((r, i) => {
-                  const total = Math.max(1, r.specificity.ids * 4 + r.specificity.classes * 2 + r.specificity.elements);
+                  const total = Math.max(1, r.specificity.ids + r.specificity.classes + r.specificity.elements);
                   return (
                     <div key={i} className="rounded border border-slate-800 bg-[#111827] px-2.5 py-1.5 font-mono text-[11px]">
                       <div className="flex items-center justify-between gap-2">
@@ -671,8 +710,8 @@ export function App() {
                         </span>
                       </div>
                       <div className="mt-1.5 flex h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                        <div className="bg-rose-400" style={{ width: `${(r.specificity.ids * 4 / total) * 100}%` }} />
-                        <div className="bg-violet-400" style={{ width: `${(r.specificity.classes * 2 / total) * 100}%` }} />
+                        <div className="bg-rose-400" style={{ width: `${(r.specificity.ids / total) * 100}%` }} />
+                        <div className="bg-violet-400" style={{ width: `${(r.specificity.classes / total) * 100}%` }} />
                         <div className="bg-cyan-400" style={{ width: `${(r.specificity.elements / total) * 100}%` }} />
                       </div>
                     </div>
@@ -687,7 +726,7 @@ export function App() {
             <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-cyan-300">
               <span>Specificity Duel Calculator</span>
               <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px]">
-                {duelResult.winner === 'tie' ? 'TIE (SOURCE ORDER)' : `WINNER: ${duelResult.winner}`}
+                {invalid.length > 0 ? 'NOT A VALID SELECTOR' : duelResult.winner === 'tie' ? 'TIE (SOURCE ORDER)' : `WINNER: ${duelResult.winner}`}
               </span>
             </div>
             <div className="space-y-1.5 font-mono text-[11px]">
@@ -714,7 +753,7 @@ export function App() {
                 </span>
               </div>
             </div>
-            <p className="text-[11px] text-slate-400">{duelResult.explanation}</p>
+            <p className="text-[11px] text-slate-400">{invalid.length > 0 ? `The browser rejects: ${invalid.map((x) => x || '(empty)').join('   ')}` : duelResult.explanation}</p>
           </div>
         </aside>
       </div>

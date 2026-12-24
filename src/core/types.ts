@@ -8,7 +8,10 @@ export interface SpecificityTuple {
 export interface TailwindConflict {
   className: string;
   bucket: string;
+  /** The class that is kept: the last one in the attribute. */
   overriddenBy: string;
+  /** The class that applies now, by the order of Tailwind's stylesheet. */
+  appliedNow: string;
   reason: string;
 }
 
@@ -40,8 +43,15 @@ export interface LayoutNodeSnapshot {
   gap: string;
   gridTemplateColumns: string;
   overflowBug: boolean;
+  /** What to change, when the content is wider than the box. */
+  overflowAdvice?: string;
   stacking: StackingContextInfo;
   textPreview: string;
+}
+
+export interface RuleSpecificity {
+  selector: string;
+  specificity: SpecificityTuple;
 }
 
 export interface CssXrayPreset {

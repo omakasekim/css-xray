@@ -1,7 +1,7 @@
 ---
 name: css-xray
 description: >
-  Exploded 3D isometric DOM workbench with computed box-model diagrams, stacking-context trees, live specificity duel calculator, and 1-click Tailwind cleanup.
+  3D DOM layer view in the browser with box model, stacking contexts, trapped z-index, selector specificity and Tailwind class conflicts.
 license: MIT
 ---
 
@@ -24,12 +24,13 @@ Invoke `css-xray` whenever the user wants to analyze, debug, simulate, or visual
 - **Tailwind Audit**
 
 ## Operating Workflow
-1. **Local CLI / Companion Execution:**
+1. **Start the workbench:**
    ```bash
+   npm install
    npm run dev
    ```
-   Launch the 3D isometric DOM stacking-context inspector, CSS specificity duel calculator, and Tailwind utility deduplicator.
-2. **Interactive Visual Inspection:**
-   Direct the user to the zero-backend browser workbench at https://omakasekim.github.io/css-xray/ (supports URL-hash state sharing, built-in realistic presets, `Cmd/Ctrl + K` command palette, and JSON/Markdown/config exports).
-3. **Structured Output:**
-   Summarize concrete findings, diagnostics, and copy-pasteable remediation commands concisely so the user can act immediately without manual guesswork.
+   It is a web page; there is no command-line tool. The same page is at https://omakasekim.github.io/css-xray/.
+2. **Inspect:**
+   Paste HTML with Tailwind classes and custom CSS, or choose a preset. Select a layer to see its box model, its stacking context and warnings. There are no share links and no file exports; "Copy cleaned" copies the markup after the class audit.
+3. **Report:**
+   Name the element, the property that causes the problem and the change to make. Fix All keeps the last class of each conflict; mention it when the audit says that this changes the look.

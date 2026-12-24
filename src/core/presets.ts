@@ -33,10 +33,10 @@ export const CSS_XRAY_PRESETS: CssXrayPreset[] = [
     id: 'zindex-trap',
     name: 'Z-Index Stacking Trap',
     tag: 'STACKING CONTEXT',
-    description: 'Modal with z-index: 9999 gets trapped underneath a sibling banner because its parent has transform/opacity.',
+    description: 'Modal with z-index: 9999 stays below a sibling banner, because its parent forms a stacking context with z-index: 1.',
     html: `<div class="stage p-4 bg-slate-900 rounded-xl border">
   <div class="trapped-card p-4 bg-slate-800 rounded-lg border">
-    <div class="font-semibold">Card A (transform creates Stacking Context)</div>
+    <div class="font-semibold">Card A (z-index 1, own stacking context)</div>
     <div class="modal-popover p-4 bg-rose-900 rounded-lg border">
       Modal (z-index: 9999 — trapped inside Card A!)
     </div>
@@ -87,7 +87,7 @@ export const CSS_XRAY_PRESETS: CssXrayPreset[] = [
     description: 'Redundant and conflicting utility classes ready for 1-click deduplication & cleanup.',
     html: `<section class="flex block p-4 px-6 p-2 bg-slate-800 bg-slate-900 rounded-lg rounded-xl border">
   <div class="w-40 w-full text-sm text-base text-slate-400 text-slate-100 p-4 p-4">
-    Conflicting classes detected in markup — click "Clean Tailwind Classes" in Diagnostics!
+    Conflicting classes detected in markup — click "Fix All" in the Tailwind Class Audit.
   </div>
 </section>`,
     css: `section {
