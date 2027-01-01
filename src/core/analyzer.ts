@@ -121,7 +121,7 @@ function complexSpec(selector: string, depth: number): Spec {
       else if (args !== undefined && MAX_OF_ARGUMENTS.has(name)) add(maxSpec(args, depth + 1));
       else if (args !== undefined && NTH_OF_SELECTOR.has(name)) {
         spec[1]++;
-        const of = args.match(/\sof\s([\s\S]*)$/i);
+        const of = args.match(/\sof(?![\w-])([\s\S]*)$/i);
         if (of) add(maxSpec(of[1], depth + 1));
       } else {
         spec[1]++;
@@ -258,6 +258,8 @@ export function extractDomSnapshot(doc: Document): LayoutNodeSnapshot[] {
         mixBlendMode: cs.mixBlendMode,
         willChange: cs.willChange,
         contain: cs.contain,
+        contentVisibility: cs.contentVisibility,
+        viewTransitionName: cs.viewTransitionName,
         transformStyle: cs.transformStyle,
         offsetPath: cs.offsetPath,
       };

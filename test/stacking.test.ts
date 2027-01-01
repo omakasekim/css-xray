@@ -19,9 +19,10 @@ describe('stacking contexts', () => {
     for (const s of [
       { filter: 'blur(1px)' }, { backdropFilter: 'blur(1px)' }, { perspective: '10px' }, { clipPath: 'circle(50%)' }, { maskImage: 'linear-gradient(#000, #000)' }, { mixBlendMode: 'multiply' },
       { willChange: 'transform' }, { willChange: 'top, opacity' }, { contain: 'paint' }, { contain: 'content' }, { translate: '1px' }, { rotate: '1deg' }, { scale: '2' }, { transformStyle: 'preserve-3d' },
+      { contentVisibility: 'auto' }, { contentVisibility: 'hidden' }, { viewTransitionName: 'card' },
     ]) expect(creates(s), JSON.stringify(s)).toBe(true);
     expect(creates({ position: 'relative', willChange: 'z-index' })).toBe(true);
-    for (const s of [{ willChange: 'z-index' }, { contain: 'size' }, { willChange: 'top' }, { willChange: 'auto' }, { mixBlendMode: 'normal' }]) expect(creates(s), JSON.stringify(s)).toBe(false);
+    for (const s of [{ willChange: 'z-index' }, { contain: 'size' }, { willChange: 'top' }, { willChange: 'auto' }, { mixBlendMode: 'normal' }, { contentVisibility: 'visible' }, { viewTransitionName: 'none' }]) expect(creates(s), JSON.stringify(s)).toBe(false);
   });
   it('transforms have no effect on inline boxes', () => {
     expect(creates({ tag: 'span', display: 'inline', transform: 'matrix(1, 0, 0, 1, 0, 0)' })).toBe(false);
@@ -46,6 +47,7 @@ describe('specificity', () => {
     expect(spec('#\\31 0.a')).toBe('(1, 1, 0)');
     expect(spec('a/* #b .c */b')).toBe('(0, 0, 1)');
     expect(spec('[title="/* x"] .a')).toBe('(0, 2, 0)');
+    expect(spec('li:nth-child(2n of.a#b)')).toBe('(1, 2, 1)');
     expect(spec('::slotted(.a)')).toBe('(0, 1, 1)');
     expect(spec(':host(.a.b)')).toBe('(0, 3, 0)');
     expect(spec('::part(x)')).toBe('(0, 0, 1)');

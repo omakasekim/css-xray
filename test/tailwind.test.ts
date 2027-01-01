@@ -69,6 +69,13 @@ describe('preview CSS against the real Tailwind CSS 3', () => {
     expect(mine).toEqual(order.filter((s) => known.has(s)));
   });
 
+  it('has the same order for combined variants', async () => {
+    const classes = ['first', 'last', 'odd', 'hover', 'focus', 'active', 'last:hover', 'first:hover', 'hover:focus', 'md', 'lg', 'md:hover', 'md:last:hover', 'lg:focus'].map((v) => `${v}:p-2`);
+    const order = (await real(classes)).map((r) => `${r.media}|${r.selector}`);
+    const mine = rulesOf(postcss.parse(compilePreviewCss(`<i class="${classes.join(' ')}">`).css)).filter((r) => r.selector.startsWith('.')).map((r) => `${r.media}|${r.selector}`);
+    expect(mine.map((s) => s.split(':p-2')[0])).toEqual(order.map((s) => s.split(':p-2')[0]));
+  });
+
   it('does not pass over classes in silence', () => {
     expect(compilePreviewCss('<i class="p-13 shadow-lg dark:p-2 my-card grid-cols-99">').unsupported).toEqual(['p-13', 'shadow-lg', 'dark:p-2', 'grid-cols-99']);
   });
@@ -106,6 +113,32 @@ describe('conflicts', () => {
       const order = (await real([first, last])).map((r) => r.selector.slice(1));
       expect(analyzeTailwindClasses(`${first} ${last}`).conflicts[0].appliedNow, `${first} ${last}`).toBe(order[order.length - 1]);
     }
+  });
+
+  it('says that the look changes only when it does', async () => {
+    const reason = (s: string) => analyzeTailwindClasses(s).conflicts[0];
+    for (const s of ['px-4 p-4', 'pt-0 p-0', '-mt-0 m-0', 'w-1/2 w-2/4', 'max-w-sm max-w-96', 'rounded-t-lg rounded-lg', 'overflow-x-auto overflow-auto', 'w-4 size-4', 'ps-2 p-2']) {
+      expect(reason(s), s).toMatchObject({ changesLook: false, reason: expect.stringContaining('adds nothing') });
+    }
+    // The size in brackets has no line height of its own, unlike text-2xl.
+    const [big, own] = await real(['text-2xl', 'text-[1.5rem]']);
+    expect([big.css['line-height'], own.css['line-height']]).toEqual(['2rem', undefined]);
+    expect(reason('text-2xl text-[1.5rem]')).toMatchObject({ changesLook: true, reason: expect.stringContaining('line height 2rem') });
+    expect(reason('text-2xl leading-6 text-[1.5rem]')).toMatchObject({ changesLook: false });
+    expect(reason('p-4 p-2')).toMatchObject({ changesLook: true });
+    expect(reason('p-2 p-4')).toMatchObject({ changesLook: false });
+  });
+
+  it('leaves template code in a class attribute alone', () => {
+    for (const m of [
+      `<i class="{a ? 'x' : ''} {b ? 'y' : ''}">`, '<i class="p-2 {cond} p-4 {cond}">', '<i class="@if(a) p-2 @else p-4 @endif">', '<i class="<?= $a ?> p-2 <?= $a ?>">',
+    ]) expect(cleanTailwindMarkup(m)).toMatchObject({ cleanedMarkup: m, totalRemoved: 0 });
+    expect(clean('@lg:p-2 @lg:p-4')).toBe('@lg:p-4');
+    expect(compilePreviewCss('<i class="p-2 {cond}">').css).toContain('.p-2 {');
+  });
+
+  it('reads on after an apostrophe in a comment', () => {
+    expect(cleanTailwindMarkup('<a onClick={() => { // don\'t\n go(); }} className="p-2 p-4">').cleanedMarkup).toContain('className="p-4"');
   });
 
   it('changes only class attributes', () => {

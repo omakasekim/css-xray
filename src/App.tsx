@@ -680,7 +680,7 @@ export function App() {
                 {tailwindAudit.allConflicts.map((c, idx) => (
                   <div key={idx} className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-2.5 py-1.5 text-[11px]">
                     <div className="font-mono text-amber-300">
-                      <del>{c.className}</del> → <strong>{c.overriddenBy}</strong>{c.appliedNow === c.className && <span className="text-rose-300"> (changes the look)</span>}
+                      <del>{c.className}</del> → <strong>{c.overriddenBy}</strong>{c.changesLook && <span className="text-rose-300"> (changes the look)</span>}
                     </div>
                     <div className="text-slate-400">{c.reason}</div>
                   </div>

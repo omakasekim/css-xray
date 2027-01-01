@@ -21,6 +21,8 @@ export interface StackingStyle {
   mixBlendMode?: string;
   willChange?: string;
   contain?: string;
+  contentVisibility?: string;
+  viewTransitionName?: string;
   transformStyle?: string;
   offsetPath?: string;
 }
@@ -57,6 +59,8 @@ export function explainStackingContext(style: StackingStyle): StackingContextInf
     if (isSet(style.offsetPath)) return yes('offset-path');
     if (style.transformStyle === 'preserve-3d') return yes('transform-style: preserve-3d');
     if (/\b(paint|layout|strict|content)\b/.test(style.contain ?? '')) return yes(`contain: ${style.contain}`);
+    // Brings layout and paint containment, which the computed value of contain does not show.
+    if (isSet(style.contentVisibility, 'visible')) return yes(`content-visibility: ${style.contentVisibility}`);
   }
   if (isSet(style.filter)) return yes(`filter: ${style.filter}`);
   if (isSet(style.backdropFilter)) return yes(`backdrop-filter: ${style.backdropFilter}`);
@@ -64,6 +68,7 @@ export function explainStackingContext(style: StackingStyle): StackingContextInf
   if (isSet(style.maskImage)) return yes('mask-image');
   if (isSet(style.mixBlendMode, 'normal')) return yes(`mix-blend-mode: ${style.mixBlendMode}`);
   if (style.isolation === 'isolate') return yes('isolation: isolate');
+  if (isSet(style.viewTransitionName)) return yes(`view-transition-name: ${style.viewTransitionName}`);
   const announced = (style.willChange ?? '').split(',').map((v) => v.trim()).find((v) => WILL_CHANGE.has(v) && (v !== 'z-index' || zIndexApplies(style)));
   if (announced) return yes(`will-change: ${announced}`);
   return { createsContext: false, reason: 'Belongs to the stacking context around it', zIndex };

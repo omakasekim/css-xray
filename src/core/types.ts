@@ -12,6 +12,8 @@ export interface TailwindConflict {
   overriddenBy: string;
   /** The class that applies now, by the order of Tailwind's stylesheet. */
   appliedNow: string;
+  /** True when removing the class changes what the page looks like now. */
+  changesLook: boolean;
   reason: string;
 }
 

@@ -90,6 +90,8 @@ const OPACITIES = new Set(Array.from({ length: 21 }, (_, i) => String(i * 5)));
 const SCREENS: Record<string, string> = { sm: '640px', md: '768px', lg: '1024px', xl: '1280px', '2xl': '1536px' };
 const PSEUDOS: Record<string, string> = { first: ':first-child', last: ':last-child', odd: ':nth-child(odd)', even: ':nth-child(even)', hover: ':hover', focus: ':focus', active: ':active' };
 
+const VARIANT_ORDER = [...Object.keys(PSEUDOS), ...Object.keys(SCREENS)];
+
 /** Prefix to group and CSS properties for utilities that take a spacing value. */
 const SPACED: Record<string, [Group, string[]]> = {
   p: ['p', ['padding']], px: ['px', ['padding-left', 'padding-right']], py: ['py', ['padding-top', 'padding-bottom']],
@@ -180,12 +182,48 @@ function compareClasses(a: ParsedClass, b: ParsedClass): number {
   return na < nb ? -1 : na > nb ? 1 : 0;
 }
 
+const SIDES = ['top', 'right', 'bottom', 'left', 'inline-start', 'inline-end'];
+const LONGHANDS: Record<string, string[]> = {
+  padding: SIDES.map((s) => `padding-${s}`),
+  margin: SIDES.map((s) => `margin-${s}`),
+  inset: ['top', 'right', 'bottom', 'left', 'inset-inline-start', 'inset-inline-end'],
+  gap: ['column-gap', 'row-gap'],
+  overflow: ['overflow-x', 'overflow-y'],
+  'border-width': ['top', 'right', 'bottom', 'left'].map((s) => `border-${s}-width`),
+  'border-radius': ['top-left', 'top-right', 'bottom-right', 'bottom-left'].map((c) => `border-${c}-radius`),
+};
+
+/** What a class sets, one entry per side or corner, or null when its value is not known here. */
+function longhands(p: ParsedClass): Map<string, string> | null {
+  const known = utilityDeclarations(p);
+  if (!known) return null;
+  const out = new Map<string, string>();
+  for (const declaration of known.css.split('; ')) {
+    const at = declaration.indexOf(': ');
+    const value = declaration.slice(at + 2).replace(/^-0px$/, '0px');
+    for (const prop of LONGHANDS[declaration.slice(0, at)] ?? [declaration.slice(0, at)]) out.set(prop, value);
+  }
+  return out;
+}
+
+/** True when class b already gives everything that class a gives. */
+function repeats(a: ParsedClass, b: ParsedClass): boolean {
+  const first = longhands(a), last = longhands(b);
+  return first !== null && last !== null && [...first].every(([prop, value]) => last.get(prop) === value);
+}
+
+/** The line height that comes with a size such as text-2xl and not with one such as text-[14px]. */
+function lineHeightLost(a: ParsedClass, b: ParsedClass): string | undefined {
+  return classify(a.base) === 'font-size' && IS_LENGTH.test(b.base.slice(5)) ? longhands(a)?.get('line-height') : undefined;
+}
+
 export function analyzeTailwindClasses(classListString: string): { conflicts: TailwindConflict[]; cleaned: string } {
   const tokens = classListString.trim().split(/\s+/).filter(Boolean);
   const parsed = tokens.map((token) => {
     const p = parseClass(token);
     return { ...p, scope: `${[...p.variants].sort().join(':')}${p.important ? '!' : ''}`, group: classify(p.base) };
   });
+  const ownLineHeight = new Set(parsed.filter((p) => p.group === 'line-height').map((p) => p.scope));
   /** For each scope: groups that a class further right already sets. */
   const setLater = new Map<string, Map<Group, number>>();
   const seen = new Map<string, number>();
@@ -199,17 +237,24 @@ export function analyzeTailwindClasses(classListString: string): { conflicts: Ta
     const winner = seen.get(tokens[i]) ?? (group ? later.get(group) : undefined);
     if (winner !== undefined) {
       const duplicate = tokens[winner] === tokens[i];
-      const appliedNow = duplicate || compareClasses(parsed[i], parsed[winner]) <= 0 ? tokens[winner] : tokens[i];
+      const same = duplicate || repeats(parsed[i], parsed[winner]);
+      const appliedNow = same || compareClasses(parsed[i], parsed[winner]) <= 0 ? tokens[winner] : tokens[i];
+      const lineHeight = ownLineHeight.has(scope) ? undefined : lineHeightLost(parsed[i], parsed[winner]);
       conflicts.push({
         className: tokens[i],
         bucket: group ?? 'duplicate',
         overriddenBy: tokens[winner],
         appliedNow,
+        changesLook: appliedNow === tokens[i] || lineHeight !== undefined,
         reason: duplicate
           ? `Duplicate class "${tokens[i]}"`
-          : appliedNow === tokens[i]
-            ? `Both set ${group}. Tailwind's stylesheet applies "${tokens[i]}" today; keeping the last class "${tokens[winner]}" changes the look`
-            : `Both set ${group}. "${tokens[winner]}" already applies, so "${tokens[i]}" has no effect`,
+          : same
+            ? `"${tokens[winner]}" sets the same value, so "${tokens[i]}" adds nothing`
+            : appliedNow === tokens[i]
+              ? `Both set ${group}. Tailwind's stylesheet applies "${tokens[i]}" today; keeping the last class "${tokens[winner]}" changes the look`
+              : lineHeight !== undefined
+                ? `Both set ${group}. "${tokens[winner]}" already applies, but "${tokens[i]}" also sets the line height ${lineHeight}, which goes with it`
+                : `Both set ${group}. "${tokens[winner]}" already applies, so "${tokens[i]}" has no effect`,
       });
       continue;
     }
@@ -220,8 +265,11 @@ export function analyzeTailwindClasses(classListString: string): { conflicts: Ta
   return { conflicts: conflicts.reverse(), cleaned: kept.join(' ') };
 }
 
+/** Template code of Svelte, Vue, Jinja, ERB, PHP and Blade: such a value is not a plain list of classes. */
+const TEMPLATE_CODE = /[{}]|<[%?]|(?:^|\s)@(?:if|else|elseif|endif|unless|endunless|isset|empty|auth|guest|for|foreach|switch|case|php)\b/;
+
 /** Text ranges of the values of quoted class and className attributes inside tags, for HTML and JSX. */
-export function classAttributeRanges(markup: string): [number, number][] {
+export function classAttributeRanges(markup: string, withTemplateCode = false): [number, number][] {
   const ranges: [number, number][] = [];
   const n = markup.length;
   let i = 0;
@@ -254,8 +302,7 @@ export function classAttributeRanges(markup: string): [number, number][] {
         const end = markup.indexOf(quote, j + 1);
         if (end < 0) return ranges;
         const lower = name.toLowerCase();
-        // Values with template code are not a plain list of classes.
-        if ((lower === 'class' || lower === 'classname') && !/\{\{|\{%|<%|\$\{/.test(markup.slice(j + 1, end))) ranges.push([j + 1, end]);
+        if ((lower === 'class' || lower === 'classname') && (withTemplateCode || !TEMPLATE_CODE.test(markup.slice(j + 1, end)))) ranges.push([j + 1, end]);
         i = end + 1;
       } else if (quote === '{') i = skipBraces(markup, j);
       else { i = j; while (i < n && !/[\s>]/.test(markup[i])) i++; }
@@ -277,6 +324,12 @@ function skipBraces(text: string, from: number): number {
     const ch = text[i];
     if (ch === '"' || ch === "'" || ch === '`') {
       for (i++; i < text.length && text[i] !== ch; i++) if (text[i] === '\\') i++;
+    } else if (ch === '/' && (text[i + 1] === '/' || text[i + 1] === '*')) {
+      // An apostrophe in a comment does not open a string.
+      const line = text[i + 1] === '/';
+      const end = text.indexOf(line ? '\n' : '*/', i + 2);
+      if (end < 0) return text.length;
+      i = line ? end : end + 1;
     } else if (ch === '{') depth++;
     else if (ch === '}' && --depth === 0) return i + 1;
   }
@@ -395,7 +448,7 @@ function escapeClass(cls: string): string {
  */
 export function compilePreviewCss(markup: string): { css: string; unsupported: string[] } {
   const classes = new Set<string>();
-  for (const [a, b] of classAttributeRanges(markup)) for (const token of markup.slice(a, b).split(/\s+/)) if (token) classes.add(token);
+  for (const [a, b] of classAttributeRanges(markup, true)) for (const token of markup.slice(a, b).split(/\s+/)) if (token) classes.add(token);
   const rules: { parsed: ParsedClass; layer: number; text: string }[] = [];
   const unsupported: string[] = [];
   for (const cls of classes) {
@@ -412,7 +465,8 @@ export function compilePreviewCss(markup: string): { css: string; unsupported: s
     const rule = `${selector} { ${body}; }`;
     rules.push({
       parsed,
-      layer: (screens.length ? (Object.keys(SCREENS).indexOf(screens[0]) + 1) * 100 : 0) + Math.max(-1, ...pseudos.map((v) => Object.keys(PSEUDOS).indexOf(v))) + 1,
+      // As in Tailwind, every variant has a bit, and screens come above all pseudo-classes.
+      layer: [...new Set(parsed.variants)].reduce((sum, v) => sum + 2 ** VARIANT_ORDER.indexOf(v), 0),
       text: screens.length ? `@media (min-width: ${SCREENS[screens[0]]}) { ${rule} }` : rule,
     });
   }
