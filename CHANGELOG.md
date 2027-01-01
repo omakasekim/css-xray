@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.1] - 2027-01-02
+
+### Fixed
+- Class cleanup damaged template code inside a class attribute. In Svelte markup such as `class="{a ? 'x' : ''} {b ? 'y' : ''}"` it took the second `?`, `:` and `''}` for duplicate classes and removed them, and in Blade it removed a class from one branch of an `@if`. Values with `{ }`, `<?` or a Blade directive are now left as they are; the preview still shows their plain classes.
+- The audit said that a fix changes the look when both classes set the same value (`px-4 p-4`, `w-1/2 w-2/4`), and that `text-2xl` has no effect beside `text-[1.5rem]`, although its line height is lost. Both are now told apart, checked against the real Tailwind CSS 3 on 346,000 pairs of classes.
+- Stacking contexts made by `content-visibility` and `view-transition-name` were not found.
+- An apostrophe in a comment inside an attribute (`onClick={() => { // don't`) hid all classes after it from the audit.
+- Specificity of `:nth-child(2n of.a)`, without a space after `of`, left out the class.
+- Preview: rules with two pseudo-class variants (`first:hover:` and `last:hover:`) came in the order of the markup instead of Tailwind's.
+
 ## [0.3.0] - 2026-12-24
 
 ### Fixed
